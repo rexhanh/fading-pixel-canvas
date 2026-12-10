@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0b10" />
     <title>Afterglow: the canvas that forgets</title>
     <meta
@@ -19,30 +19,36 @@
   <body>
     <main>
       <header>
-        <h1>Afterglow</h1>
+        <h1 translate="no">Afterglow</h1>
         <p class="tagline">Every pixel fades in 5 minutes unless someone repaints it.</p>
       </header>
 
-      <div class="stats" aria-live="polite">
+      <div class="stats">
         <span><b id="online">1</b> painting now</span>
         <span><b id="alive">0</b> pixels alive</span>
-        <span id="status" class="status">connecting…</span>
+        <span id="status" class="status" role="status">Connecting…</span>
       </div>
 
       <div class="board">
-        <canvas id="canvas" aria-label="Shared 100 by 100 pixel canvas"></canvas>
+        <canvas
+          id="canvas"
+          tabindex="0"
+          role="application"
+          aria-label="Shared 100 by 100 pixel canvas. Arrow keys move, Space paints."
+        ></canvas>
         <div id="hint" class="hint">Tap or drag to paint</div>
       </div>
 
-      <div id="palette" class="palette" role="radiogroup" aria-label="Colour"></div>
-
-      <div class="stamp">
-        <button id="stampBtn" class="stamp-btn" type="button">Stamp a picture</button>
-        <input id="file" type="file" accept="image/*" hidden />
-        <span id="stampMsg" class="stamp-msg" aria-live="polite"></span>
+      <div class="toolbar">
+        <div id="palette" class="palette" role="group" aria-label="Colour"></div>
+        <div class="stamp">
+          <button id="stampBtn" class="stamp-btn" type="button">Stamp a Picture</button>
+          <input id="file" type="file" accept="image/*" hidden aria-label="Picture to stamp" />
+          <span id="stampMsg" class="stamp-msg" aria-live="polite"></span>
+        </div>
       </div>
 
-      <footer>Built on Supabase Auth, Postgres and Realtime</footer>
+      <footer>Built on <span translate="no">Supabase</span> Auth, Postgres &amp; Realtime</footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

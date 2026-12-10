@@ -13,16 +13,10 @@ const CURSOR_INTERVAL_MS = 90
 const CURSOR_TTL_MS = 6000
 const MAX_CURSORS = 10
 const NAMES = ['Fox', 'Owl', 'Otter', 'Lynx', 'Wren', 'Koi', 'Moth', 'Hare', 'Crow', 'Newt', 'Seal', 'Yak', 'Ibis', 'Mole', 'Puma', 'Swan']
-const PALETTE = [
-  '#3ecf8e',
-  '#7aa2ff',
-  '#f0616d',
-  '#f5a623',
-  '#f7e463',
-  '#c77dff',
-  '#ff8fc7',
-  '#ffffff',
-]
+const PALETTE = ['#3ecf8e', '#7aa2ff', '#f0616d', '#f5a623', '#f7e463', '#c77dff', '#ff8fc7', '#ffffff']
+const COLOR_NAMES = ['Green', 'Blue', 'Red', 'Orange', 'Yellow', 'Purple', 'Pink', 'White']
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const fmt = new Intl.NumberFormat()
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY)
 
@@ -71,9 +65,10 @@ function renderPalette() {
       const b = document.createElement('button')
       b.className = 'swatch'
       b.style.background = c
-      b.setAttribute('role', 'radio')
-      b.setAttribute('aria-label', c)
-      b.setAttribute('aria-checked', String(c === myColor))
+      b.type = 'button'
+      b.title = COLOR_NAMES[PALETTE.indexOf(c)]
+      b.setAttribute('aria-label', COLOR_NAMES[PALETTE.indexOf(c)])
+      b.setAttribute('aria-pressed', String(c === myColor))
       b.onclick = () => {
         myColor = c
         renderPalette()
@@ -102,6 +97,24 @@ function roundRect(x: number, y: number, s: number, r: number) {
   ctx.roundRect(x, y, s, s, r)
 }
 
+let gridCache: HTMLCanvasElement | null = null
+function gridLayer(w: number) {
+  if (gridCache && gridCache.width === w) return gridCache
+  gridCache = document.createElement('canvas')
+  gridCache.width = w
+  gridCache.height = w
+  const g = gridCache.getContext('2d')!
+  const cell = w / SIZE
+  const dot = Math.max(1, cell * 0.12)
+  g.fillStyle = 'rgba(255,255,255,0.06)'
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      g.fillRect(x * cell + cell / 2 - dot / 2, y * cell + cell / 2 - dot / 2, dot, dot)
+    }
+  }
+  return gridCache
+}
+
 let lastAlive = -1
 function draw() {
   const w = canvas.width
@@ -109,14 +122,8 @@ function draw() {
   const now = serverNow()
   ctx.clearRect(0, 0, w, w)
 
-  // faint dot grid so the empty canvas still reads as a grid
-  ctx.fillStyle = 'rgba(255,255,255,0.05)'
-  const dot = Math.max(1, cell * 0.08)
-  for (let y = 0; y < SIZE; y++) {
-    for (let x = 0; x < SIZE; x++) {
-      ctx.fillRect(x * cell + cell / 2 - dot / 2, y * cell + cell / 2 - dot / 2, dot, dot)
-    }
-  }
+  // faint dot grid so the empty canvas still reads as a grid (drawn once, reused)
+  ctx.drawImage(gridLayer(w), 0, 0)
 
   let alive = 0
   for (let i = 0; i < colors.length; i++) {
@@ -160,8 +167,9 @@ function draw() {
   ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, sans-serif`
   ctx.textBaseline = 'middle'
   for (const [, cur] of active) {
-    cur.dx += (cur.x - cur.dx) * 0.3
-    cur.dy += (cur.y - cur.dy) * 0.3
+    const ease = reduceMotion ? 1 : 0.3
+    cur.dx += (cur.x - cur.dx) * ease
+    cur.dy += (cur.y - cur.dy) * ease
     const age = t - cur.seen
     const fade = Math.min(1, (CURSOR_TTL_MS - age) / 1500)
     const cx = cur.dx * cell
@@ -169,7 +177,7 @@ function draw() {
     ctx.globalAlpha = fade
 
     // ring around the cell; it pulses while they are painting
-    const grow = cur.painting ? cell * (0.35 + 0.25 * Math.sin(t / 110)) : 0
+    const grow = cur.painting ? cell * (reduceMotion ? 0.35 : 0.35 + 0.25 * Math.sin(t / 110)) : 0
     ctx.lineWidth = Math.max(1.5, cell * 0.16)
     ctx.strokeStyle = cur.color
     if (cur.painting) {
@@ -225,7 +233,7 @@ function draw() {
 
   if (alive !== lastAlive) {
     lastAlive = alive
-    aliveEl.textContent = String(alive)
+    aliveEl.textContent = fmt.format(alive)
     hintEl.classList.toggle('hidden', alive > 0)
   }
   requestAnimationFrame(draw)
@@ -274,11 +282,11 @@ function subscribePixels() {
     })
     .subscribe((state) => {
       if (state === 'SUBSCRIBED') {
-        setStatus(signedIn ? 'live' : 'live (view only)', 'live')
+        setStatus(signedIn ? 'Live' : 'Live (view only)', 'live')
         // catch anything painted between first load and subscription
         loadPixels().catch(() => {})
       } else if (state === 'CHANNEL_ERROR' || state === 'TIMED_OUT') {
-        setStatus('reconnecting…')
+        setStatus('Reconnecting…')
       }
     })
 }
@@ -289,7 +297,7 @@ const room = supabase.channel('room', { config: { presence: { key: myId } } })
 function subscribeRoom() {
   room
     .on('presence', { event: 'sync' }, () => {
-      onlineEl.textContent = String(Math.max(1, Object.keys(room.presenceState()).length))
+      onlineEl.textContent = fmt.format(Math.max(1, Object.keys(room.presenceState()).length))
     })
     .on('broadcast', { event: 'cursor' }, ({ payload }) => {
       const { id, x, y, color, name, painting } = payload as {
@@ -432,13 +440,13 @@ function refreshStampUi() {
   stampBtn.classList.toggle('armed', armed !== null)
   if (armed) {
     stampBtn.disabled = false
-    stampBtn.textContent = 'Cancel stamp'
+    stampBtn.textContent = 'Cancel Stamp'
   } else if (left > 0) {
     stampBtn.disabled = true
-    stampBtn.textContent = `Stamp again in ${left}s`
+    stampBtn.textContent = `Stamp Again in ${left}s`
   } else {
     stampBtn.disabled = false
-    stampBtn.textContent = 'Stamp a picture'
+    stampBtn.textContent = 'Stamp a Picture'
   }
 }
 setInterval(refreshStampUi, 500)
@@ -452,7 +460,7 @@ function disarm(message = '') {
 stampBtn.onclick = () => {
   if (armed) return disarm()
   if (!signedIn) {
-    stampMsg.textContent = 'Sign-in failed, so this page is view only.'
+    stampMsg.textContent = 'Sign-in failed, so this page is view only. Reload to try again.'
     return
   }
   fileInput.click()
@@ -465,9 +473,9 @@ fileInput.onchange = async () => {
   try {
     armed = await pixelate(file)
     if (!armed.cells.some((c) => c)) return disarm('That picture is fully transparent.')
-    stampMsg.textContent = `${armed.w}×${armed.h} stamp ready. Tap the canvas to place it.`
+    stampMsg.textContent = `${armed.w}×${armed.h} stamp ready. Tap the canvas to place it, or press Esc to cancel.`
   } catch {
-    disarm('Could not read that picture.')
+    disarm('Could not read that picture. Try a PNG or JPEG.')
   }
   refreshStampUi()
 }
@@ -506,7 +514,7 @@ async function placeStamp(cx: number, cy: number) {
     }
     const cooling = /cooldown/.test(error.message)
     if (cooling) stampReadyAt = Date.now() + STAMP_COOLDOWN_MS
-    stampMsg.textContent = cooling ? 'One stamp every 20 seconds.' : 'That stamp was refused.'
+    stampMsg.textContent = cooling ? 'One stamp every 20 seconds.' : 'That stamp was refused. Pick the picture again to retry.'
   } else {
     stampReadyAt = Date.now() + STAMP_COOLDOWN_MS
     stampMsg.textContent = ''
@@ -562,6 +570,41 @@ canvas.addEventListener('pointerleave', () => {
   hover = null
 })
 
+// ---------- keyboard painting ----------
+// Arrow keys move a cell cursor (Shift moves 5), Space or Enter paints or stamps.
+let kb = { x: Math.floor(SIZE / 2), y: Math.floor(SIZE / 2) }
+canvas.addEventListener('keydown', (e) => {
+  const step = e.shiftKey ? 5 : 1
+  const moves: Record<string, [number, number]> = {
+    ArrowLeft: [-step, 0],
+    ArrowRight: [step, 0],
+    ArrowUp: [0, -step],
+    ArrowDown: [0, step],
+  }
+  const move = moves[e.key]
+  if (move) {
+    kb = {
+      x: Math.min(SIZE - 1, Math.max(0, kb.x + move[0])),
+      y: Math.min(SIZE - 1, Math.max(0, kb.y + move[1])),
+    }
+    hover = kb
+    sendCursor(kb.x, kb.y, false)
+    e.preventDefault()
+  } else if (e.key === ' ' || e.key === 'Enter') {
+    hover = kb
+    if (armed) placeStamp(kb.x, kb.y)
+    else requestPaint(kb.x, kb.y)
+    sendCursor(kb.x, kb.y, true, true)
+    e.preventDefault()
+  }
+})
+canvas.addEventListener('focus', () => {
+  if (canvas.matches(':focus-visible')) hover = kb
+})
+canvas.addEventListener('blur', () => {
+  hover = null
+})
+
 // ---------- boot ----------
 async function boot() {
   const { data } = await supabase.auth.getSession()
@@ -577,7 +620,7 @@ async function boot() {
     await loadPixels()
   } catch (err) {
     console.error(err)
-    setStatus('could not load the canvas', 'error')
+    setStatus('Could not load the canvas. Reload to retry.', 'error')
   }
 
   subscribePixels()
