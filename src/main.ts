@@ -6,7 +6,7 @@ import { createClient } from '@supabase/supabase-js'
 const SUPABASE_URL = 'https://vfmhowqwfiazftqhxayg.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_zF24RH7LPMmyPLbLkohwOA_RFHu1VdI'
 
-const SIZE = 100
+const SIZE = 160
 const DECAY_MS = 5 * 60 * 1000
 const PAINT_INTERVAL_MS = 100
 const CURSOR_INTERVAL_MS = 90
@@ -126,6 +126,7 @@ function draw() {
   ctx.drawImage(gridLayer(w), 0, 0)
 
   let alive = 0
+  let glowBudget = 250
   for (let i = 0; i < colors.length; i++) {
     const c = colors[i]
     if (!c) continue
@@ -138,18 +139,20 @@ function draw() {
     const x = i % SIZE
     const y = (i - x) / SIZE
     // pixels dim and shrink as they are forgotten
-    const scale = 0.45 + 0.55 * Math.min(1, life * 1.4)
+    const scale = 0.5 + 0.5 * Math.min(1, life * 1.4)
     const s = cell * scale
     const o = (cell - s) / 2
     ctx.globalAlpha = Math.min(1, 0.12 + life)
     ctx.fillStyle = c
-    if (life > 0.85) {
+    // fresh pixels glow for their first few seconds (capped per frame to stay smooth)
+    const glow = life > 0.97 && glowBudget > 0
+    if (glow) {
+      glowBudget--
       ctx.shadowColor = c
-      ctx.shadowBlur = cell * 1.2 * ((life - 0.85) / 0.15)
+      ctx.shadowBlur = Math.max(4, cell * 1.6) * ((life - 0.97) / 0.03)
     }
-    roundRect(x * cell + o, y * cell + o, s, cell * 0.18)
-    ctx.fill()
-    ctx.shadowBlur = 0
+    ctx.fillRect(x * cell + o, y * cell + o, s, s)
+    if (glow) ctx.shadowBlur = 0
   }
   ctx.globalAlpha = 1
 
@@ -172,20 +175,21 @@ function draw() {
     cur.dy += (cur.y - cur.dy) * ease
     const age = t - cur.seen
     const fade = Math.min(1, (CURSOR_TTL_MS - age) / 1500)
-    const cx = cur.dx * cell
-    const cy = cur.dy * cell
+    const ring = Math.max(cell, w / 70)
+    const cx = cur.dx * cell + cell / 2 - ring / 2
+    const cy = cur.dy * cell + cell / 2 - ring / 2
     ctx.globalAlpha = fade
 
     // ring around the cell; it pulses while they are painting
-    const grow = cur.painting ? cell * (reduceMotion ? 0.35 : 0.35 + 0.25 * Math.sin(t / 110)) : 0
-    ctx.lineWidth = Math.max(1.5, cell * 0.16)
+    const grow = cur.painting ? ring * (reduceMotion ? 0.35 : 0.35 + 0.25 * Math.sin(t / 110)) : 0
+    ctx.lineWidth = Math.max(1.5, ring * 0.16)
     ctx.strokeStyle = cur.color
     if (cur.painting) {
       ctx.shadowColor = cur.color
-      ctx.shadowBlur = cell * 1.5
+      ctx.shadowBlur = ring * 1.5
     }
     ctx.beginPath()
-    ctx.roundRect(cx - 1 - grow, cy - 1 - grow, cell + 2 + grow * 2, cell + 2 + grow * 2, cell * 0.3)
+    ctx.roundRect(cx - grow, cy - grow, ring + grow * 2, ring + grow * 2, ring * 0.3)
     ctx.stroke()
     ctx.shadowBlur = 0
 
@@ -194,10 +198,10 @@ function draw() {
     const padX = fontPx * 0.5
     const tw = ctx.measureText(label).width + padX * 2
     const th = fontPx * 1.6
-    let lx = cx + cell * 1.4
-    let ly = cy + cell * 1.4
-    if (lx + tw > w) lx = cx - cell * 0.4 - tw
-    if (ly + th > w) ly = cy - cell * 0.4 - th
+    let lx = cx + ring * 1.4
+    let ly = cy + ring * 1.4
+    if (lx + tw > w) lx = cx - ring * 0.4 - tw
+    if (ly + th > w) ly = cy - ring * 0.4 - th
     ctx.fillStyle = cur.color
     ctx.beginPath()
     ctx.roundRect(lx, ly, tw, th, th / 2)
@@ -226,8 +230,10 @@ function draw() {
   }
 
   if (hover && !armed) {
+    const box = Math.max(cell, w / 90)
+    ctx.lineWidth = Math.max(1.5, box * 0.16)
     ctx.strokeStyle = myColor
-    roundRect(hover.x * cell, hover.y * cell, cell, cell * 0.2)
+    roundRect(hover.x * cell + cell / 2 - box / 2, hover.y * cell + cell / 2 - box / 2, box, box * 0.2)
     ctx.stroke()
   }
 
@@ -265,20 +271,41 @@ async function loadPixels() {
   }
 }
 
+// Live events arrive right after commit, so the smallest gap we ever see
+// between our clock and an event's timestamp is our clock offset.
+function syncClock(serverMs: number) {
+  const gap = Date.now() - serverMs
+  if (!offsetKnown || gap < clockOffset) {
+    clockOffset = gap
+    offsetKnown = true
+  }
+}
+
+function setCell(x: number, y: number, color: string, ts: number) {
+  if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return
+  const i = idx(x, y)
+  if (ts < stamps[i]) return
+  colors[i] = color
+  stamps[i] = ts
+}
+
+// The database sends these itself (realtime.send inside paint() and stamp()):
+// one message per pixel and a single message for a whole stamp.
+// The topic is private, so browsers can listen but cannot send to it.
 function subscribePixels() {
   supabase
-    .channel('pixels-db')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'pixels' }, (payload) => {
-      const p = payload.new as { x: number; y: number; color: string; updated_at: string }
-      if (!p || p.x === undefined) return
-      // Live events arrive right after commit, so the smallest gap we ever see
-      // between our clock and the row's timestamp is our clock offset.
-      const gap = Date.now() - Date.parse(p.updated_at)
-      if (!offsetKnown || gap < clockOffset) {
-        clockOffset = gap
-        offsetKnown = true
-      }
-      applyPixel(p.x, p.y, p.color, p.updated_at)
+    .channel('canvas', { config: { private: true } })
+    .on('broadcast', { event: 'pixel' }, ({ payload }) => {
+      const p = payload as { x: number; y: number; c: string; t: number }
+      syncClock(p.t)
+      setCell(p.x, p.y, p.c, p.t)
+    })
+    .on('broadcast', { event: 'stamp' }, ({ payload }) => {
+      const p = payload as { x: number; y: number; w: number; cells: (string | null)[]; t: number }
+      syncClock(p.t)
+      p.cells.forEach((c, j) => {
+        if (c) setCell(p.x + (j % p.w), p.y + Math.floor(j / p.w), c.toLowerCase(), p.t)
+      })
     })
     .subscribe((state) => {
       if (state === 'SUBSCRIBED') {
@@ -403,7 +430,7 @@ function paintLine(x0: number, y0: number, x1: number, y1: number) {
 // ---------- picture stamps ----------
 // The picture is shrunk in the browser and never uploaded; only the
 // resulting grid of colours is sent, in a single stamp() call.
-const STAMP_MAX = 24
+const STAMP_MAX = 48
 const STAMP_COOLDOWN_MS = 20_000
 type Stamp = { w: number; h: number; cells: (string | null)[] }
 let armed: Stamp | null = null
