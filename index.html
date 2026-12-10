@@ -3,11 +3,41 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>supabase_builder_day</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="theme-color" content="#0b0b10" />
+    <title>Afterglow: the canvas that forgets</title>
+    <meta
+      name="description"
+      content="A shared pixel canvas where every pixel fades in 5 minutes unless someone repaints it. Paint together, live."
+    />
+    <meta property="og:title" content="Afterglow: the canvas that forgets" />
+    <meta
+      property="og:description"
+      content="A shared pixel canvas where every pixel fades in 5 minutes unless someone repaints it."
+    />
   </head>
   <body>
-    <div id="app"></div>
+    <main>
+      <header>
+        <h1>Afterglow</h1>
+        <p class="tagline">Every pixel fades in 5 minutes unless someone repaints it.</p>
+      </header>
+
+      <div class="stats" aria-live="polite">
+        <span><b id="online">1</b> painting now</span>
+        <span><b id="alive">0</b> pixels alive</span>
+        <span id="status" class="status">connecting…</span>
+      </div>
+
+      <div class="board">
+        <canvas id="canvas" aria-label="Shared 64 by 64 pixel canvas"></canvas>
+        <div id="hint" class="hint">Tap or drag to paint</div>
+      </div>
+
+      <div id="palette" class="palette" role="radiogroup" aria-label="Colour"></div>
+
+      <footer>Built on Supabase Auth, Postgres and Realtime</footer>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
