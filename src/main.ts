@@ -8,7 +8,7 @@ const SUPABASE_KEY = 'sb_publishable_zF24RH7LPMmyPLbLkohwOA_RFHu1VdI'
 
 const SIZE = 64
 const DECAY_MS = 5 * 60 * 1000
-const PAINT_INTERVAL_MS = 120
+const PAINT_INTERVAL_MS = 100
 const CURSOR_INTERVAL_MS = 90
 const CURSOR_TTL_MS = 4000
 const PALETTE = [
@@ -244,44 +244,65 @@ function sendCursor(x: number, y: number) {
 }
 
 // ---------- painting ----------
-let lastPaint = 0
-let queued: { x: number; y: number } | null = null
-let timer: number | undefined
-
-async function paint(x: number, y: number) {
-  const i = idx(x, y)
-  const prev = { color: colors[i], stamp: stamps[i] }
-  const color = myColor
-  const optimistic = serverNow()
-  colors[i] = color
-  stamps[i] = optimistic
-
-  const { error } = await supabase.rpc('paint', { px: x, py: y, pcolor: color })
-  if (error && stamps[i] === optimistic) {
-    // rejected (cooldown or signed out): put back what was there
-    colors[i] = prev.color
-    stamps[i] = prev.stamp
-  }
-}
+// Cells show up instantly on your own screen, then drain to the database
+// one at a time at the pace the server-side cooldown allows.
+const MAX_QUEUE = 300
+const queue: { x: number; y: number; color: string; prevColor: string | null; prevStamp: number; stamp: number }[] = []
+let draining = false
 
 function requestPaint(x: number, y: number) {
-  if (!signedIn) return
-  const wait = PAINT_INTERVAL_MS - (Date.now() - lastPaint)
-  if (wait <= 0) {
-    lastPaint = Date.now()
-    paint(x, y)
-    return
+  if (!signedIn || queue.length >= MAX_QUEUE) return
+  const i = idx(x, y)
+  const stamp = serverNow()
+  queue.push({ x, y, color: myColor, prevColor: colors[i], prevStamp: stamps[i], stamp })
+  colors[i] = myColor
+  stamps[i] = stamp
+  if (!draining) drain()
+}
+
+async function drain() {
+  draining = true
+  while (queue.length) {
+    const job = queue[0]
+    const started = Date.now()
+    const { error } = await supabase.rpc('paint', { px: job.x, py: job.y, pcolor: job.color })
+    if (error && /cooldown/.test(error.message)) {
+      await new Promise((r) => setTimeout(r, PAINT_INTERVAL_MS))
+      continue // try the same cell again
+    }
+    queue.shift()
+    const i = idx(job.x, job.y)
+    if (error && stamps[i] === job.stamp) {
+      // refused for another reason: put back what was there
+      colors[i] = job.prevColor
+      stamps[i] = job.prevStamp
+    }
+    const wait = PAINT_INTERVAL_MS - (Date.now() - started)
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
   }
-  queued = { x, y }
-  if (timer === undefined) {
-    timer = window.setTimeout(() => {
-      timer = undefined
-      if (queued) {
-        const q = queued
-        queued = null
-        requestPaint(q.x, q.y)
-      }
-    }, wait)
+  draining = false
+}
+
+// Fill in every cell between two points so a fast drag leaves a solid line.
+function paintLine(x0: number, y0: number, x1: number, y1: number) {
+  const dx = Math.abs(x1 - x0)
+  const dy = Math.abs(y1 - y0)
+  const sx = x0 < x1 ? 1 : -1
+  const sy = y0 < y1 ? 1 : -1
+  let err = dx - dy
+  let x = x0
+  let y = y0
+  while (x !== x1 || y !== y1) {
+    const e2 = 2 * err
+    if (e2 > -dy) {
+      err -= dy
+      x += sx
+    }
+    if (e2 < dx) {
+      err += dx
+      y += sy
+    }
+    requestPaint(x, y)
   }
 }
 
@@ -294,14 +315,14 @@ function cellAt(e: PointerEvent) {
 }
 
 let painting = false
-let lastCell = -1
+let last: { x: number; y: number } | null = null
 
 canvas.addEventListener('pointerdown', (e) => {
   const c = cellAt(e)
   if (!c) return
   painting = true
   canvas.setPointerCapture(e.pointerId)
-  lastCell = idx(c.x, c.y)
+  last = c
   requestPaint(c.x, c.y)
   sendCursor(c.x, c.y)
 })
@@ -311,15 +332,15 @@ canvas.addEventListener('pointermove', (e) => {
   hover = e.pointerType === 'mouse' ? c : null
   if (!c) return
   sendCursor(c.x, c.y)
-  if (painting && idx(c.x, c.y) !== lastCell) {
-    lastCell = idx(c.x, c.y)
-    requestPaint(c.x, c.y)
+  if (painting && last && (c.x !== last.x || c.y !== last.y)) {
+    paintLine(last.x, last.y, c.x, c.y)
+    last = c
   }
 })
 
 const stop = () => {
   painting = false
-  lastCell = -1
+  last = null
 }
 canvas.addEventListener('pointerup', stop)
 canvas.addEventListener('pointercancel', stop)
