@@ -6,7 +6,7 @@ import { createClient } from '@supabase/supabase-js'
 const SUPABASE_URL = 'https://vfmhowqwfiazftqhxayg.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_zF24RH7LPMmyPLbLkohwOA_RFHu1VdI'
 
-const SIZE = 64
+const SIZE = 100
 const DECAY_MS = 5 * 60 * 1000
 const PAINT_INTERVAL_MS = 100
 const CURSOR_INTERVAL_MS = 90
