@@ -10,7 +10,9 @@ const SIZE = 64
 const DECAY_MS = 5 * 60 * 1000
 const PAINT_INTERVAL_MS = 100
 const CURSOR_INTERVAL_MS = 90
-const CURSOR_TTL_MS = 4000
+const CURSOR_TTL_MS = 6000
+const MAX_CURSORS = 10
+const NAMES = ['Fox', 'Owl', 'Otter', 'Lynx', 'Wren', 'Koi', 'Moth', 'Hare', 'Crow', 'Newt', 'Seal', 'Yak', 'Ibis', 'Mole', 'Puma', 'Swan']
 const PALETTE = [
   '#3ecf8e',
   '#7aa2ff',
@@ -32,7 +34,18 @@ let offsetKnown = false
 let myColor = PALETTE[Math.floor(Math.random() * PALETTE.length)]
 let signedIn = false
 const myId = crypto.randomUUID()
-const cursors = new Map<string, { x: number; y: number; color: string; seen: number }>()
+const myName = NAMES[Math.floor(Math.random() * NAMES.length)]
+type Cursor = {
+  x: number // where they are now (cell)
+  y: number
+  dx: number // where we draw them (eased toward x, y)
+  dy: number
+  color: string
+  name: string
+  painting: boolean
+  seen: number
+}
+const cursors = new Map<string, Cursor>()
 let hover: { x: number; y: number } | null = null
 
 const serverNow = () => Date.now() - clockOffset
@@ -133,21 +146,59 @@ function draw() {
   }
   ctx.globalAlpha = 1
 
-  // other painters' cursors
+  // other painters: the 10 most recently active, each with a name tag
   const t = Date.now()
-  ctx.lineWidth = Math.max(1.5, cell * 0.14)
-  for (const [id, cur] of cursors) {
-    const age = t - cur.seen
-    if (age > CURSOR_TTL_MS) {
+  const active = [...cursors.entries()]
+    .filter(([id, cur]) => {
+      if (t - cur.seen <= CURSOR_TTL_MS) return true
       cursors.delete(id)
-      continue
-    }
-    ctx.globalAlpha = 1 - age / CURSOR_TTL_MS
+      return false
+    })
+    .sort((a, b) => b[1].seen - a[1].seen)
+    .slice(0, MAX_CURSORS)
+  const fontPx = Math.max(10, Math.round(w / 52))
+  ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, sans-serif`
+  ctx.textBaseline = 'middle'
+  for (const [, cur] of active) {
+    cur.dx += (cur.x - cur.dx) * 0.3
+    cur.dy += (cur.y - cur.dy) * 0.3
+    const age = t - cur.seen
+    const fade = Math.min(1, (CURSOR_TTL_MS - age) / 1500)
+    const cx = cur.dx * cell
+    const cy = cur.dy * cell
+    ctx.globalAlpha = fade
+
+    // ring around the cell; it pulses while they are painting
+    const grow = cur.painting ? cell * (0.35 + 0.25 * Math.sin(t / 110)) : 0
+    ctx.lineWidth = Math.max(1.5, cell * 0.16)
     ctx.strokeStyle = cur.color
-    roundRect(cur.x * cell - 1, cur.y * cell - 1, cell + 2, cell * 0.25)
+    if (cur.painting) {
+      ctx.shadowColor = cur.color
+      ctx.shadowBlur = cell * 1.5
+    }
+    ctx.beginPath()
+    ctx.roundRect(cx - 1 - grow, cy - 1 - grow, cell + 2 + grow * 2, cell + 2 + grow * 2, cell * 0.3)
     ctx.stroke()
+    ctx.shadowBlur = 0
+
+    // name tag, flipped to stay inside the canvas
+    const label = cur.painting ? `${cur.name} is painting` : cur.name
+    const padX = fontPx * 0.5
+    const tw = ctx.measureText(label).width + padX * 2
+    const th = fontPx * 1.6
+    let lx = cx + cell * 1.4
+    let ly = cy + cell * 1.4
+    if (lx + tw > w) lx = cx - cell * 0.4 - tw
+    if (ly + th > w) ly = cy - cell * 0.4 - th
+    ctx.fillStyle = cur.color
+    ctx.beginPath()
+    ctx.roundRect(lx, ly, tw, th, th / 2)
+    ctx.fill()
+    ctx.fillStyle = '#0b0b10'
+    ctx.fillText(label, lx + padX, ly + th / 2 + 0.5)
   }
   ctx.globalAlpha = 1
+  ctx.lineWidth = Math.max(1.5, cell * 0.14)
 
   if (hover) {
     ctx.strokeStyle = myColor
@@ -224,11 +275,25 @@ function subscribeRoom() {
       onlineEl.textContent = String(Math.max(1, Object.keys(room.presenceState()).length))
     })
     .on('broadcast', { event: 'cursor' }, ({ payload }) => {
-      const { id, x, y, color } = payload as { id: string; x: number; y: number; color: string }
-      if (id === myId) return
+      const { id, x, y, color, name, painting } = payload as {
+        id: string
+        x: number
+        y: number
+        color: string
+        name: string
+        painting: boolean
+      }
+      if (typeof id !== 'string' || id === myId) return
       if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= SIZE || y >= SIZE) return
-      if (!/^#[0-9a-f]{6}$/i.test(color)) return
-      cursors.set(id, { x, y, color, seen: Date.now() })
+      if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return
+      const safeName = typeof name === 'string' && /^[A-Za-z]{2,8}$/.test(name) ? name : 'Guest'
+      const cur = cursors.get(id)
+      if (cur) {
+        Object.assign(cur, { x, y, color, name: safeName, painting: painting === true, seen: Date.now() })
+      } else {
+        if (cursors.size > 200) return // ignore floods
+        cursors.set(id, { x, y, dx: x, dy: y, color, name: safeName, painting: painting === true, seen: Date.now() })
+      }
     })
     .subscribe((state) => {
       if (state === 'SUBSCRIBED') room.track({ at: Date.now() })
@@ -236,11 +301,15 @@ function subscribeRoom() {
 }
 
 let lastCursorSent = 0
-function sendCursor(x: number, y: number) {
+function sendCursor(x: number, y: number, painting: boolean, force = false) {
   const t = Date.now()
-  if (t - lastCursorSent < CURSOR_INTERVAL_MS) return
+  if (!force && t - lastCursorSent < CURSOR_INTERVAL_MS) return
   lastCursorSent = t
-  room.send({ type: 'broadcast', event: 'cursor', payload: { id: myId, x, y, color: myColor } })
+  room.send({
+    type: 'broadcast',
+    event: 'cursor',
+    payload: { id: myId, x, y, color: myColor, name: myName, painting },
+  })
 }
 
 // ---------- painting ----------
@@ -324,14 +393,14 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId)
   last = c
   requestPaint(c.x, c.y)
-  sendCursor(c.x, c.y)
+  sendCursor(c.x, c.y, true, true)
 })
 
 canvas.addEventListener('pointermove', (e) => {
   const c = cellAt(e)
   hover = e.pointerType === 'mouse' ? c : null
   if (!c) return
-  sendCursor(c.x, c.y)
+  sendCursor(c.x, c.y, painting)
   if (painting && last && (c.x !== last.x || c.y !== last.y)) {
     paintLine(last.x, last.y, c.x, c.y)
     last = c
@@ -339,6 +408,7 @@ canvas.addEventListener('pointermove', (e) => {
 })
 
 const stop = () => {
+  if (painting && last) sendCursor(last.x, last.y, false, true)
   painting = false
   last = null
 }
