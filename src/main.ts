@@ -79,51 +79,137 @@ function renderPalette() {
 }
 renderPalette()
 
-// ---------- drawing ----------
-function resize() {
-  const rect = canvas.getBoundingClientRect()
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const px = Math.max(1, Math.round(rect.width * dpr))
-  if (canvas.width !== px) {
-    canvas.width = px
-    canvas.height = px
-  }
+// ---------- view (full screen, pan and zoom) ----------
+// Everything here is in device pixels. view.s is the size of one cell;
+// (view.ox, view.oy) is the top-left corner of the board on screen.
+const headerEl = document.querySelector<HTMLElement>('.top')!
+const toolbarEl = document.querySelector<HTMLElement>('.toolbar')!
+const zoomInBtn = document.querySelector<HTMLButtonElement>('#zoomIn')!
+const zoomOutBtn = document.querySelector<HTMLButtonElement>('#zoomOut')!
+const zoomFitBtn = document.querySelector<HTMLButtonElement>('#zoomFit')!
+const moveBtn = document.querySelector<HTMLButtonElement>('#moveBtn')!
+
+let dpr = 1
+const view = { s: 4, ox: 0, oy: 0 }
+let fitted = true // showing the whole board
+let topReserve = 0 // space taken by the header and the toolbar, measured on resize
+let bottomReserve = 0
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+function fitScale() {
+  const availW = canvas.width - 24 * dpr
+  const availH = canvas.height - topReserve - bottomReserve
+  return Math.max(1, Math.min(availW, availH) / SIZE)
 }
-new ResizeObserver(resize).observe(canvas)
+
+function updateZoomUi() {
+  zoomOutBtn.disabled = fitted
+  zoomFitBtn.disabled = fitted
+  zoomInBtn.disabled = view.s >= 48 * dpr
+}
+
+function fit() {
+  view.s = fitScale()
+  const board = SIZE * view.s
+  view.ox = (canvas.width - board) / 2
+  view.oy = topReserve + (canvas.height - topReserve - bottomReserve - board) / 2
+  fitted = true
+  updateZoomUi()
+}
+
+function clampView() {
+  const board = SIZE * view.s
+  view.ox = clamp(view.ox, canvas.width / 2 - board, canvas.width / 2)
+  view.oy = clamp(view.oy, canvas.height / 2 - board, canvas.height / 2)
+}
+
+function zoomAt(cx: number, cy: number, factor: number) {
+  const min = fitScale()
+  const next = clamp(view.s * factor, min, 48 * dpr)
+  if (next <= min * 1.001) return fit()
+  view.ox = cx - ((cx - view.ox) * next) / view.s
+  view.oy = cy - ((cy - view.oy) * next) / view.s
+  view.s = next
+  fitted = false
+  clampView()
+  updateZoomUi()
+}
+
+function panBy(dx: number, dy: number) {
+  if (fitted) return
+  view.ox += dx
+  view.oy += dy
+  clampView()
+}
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  topReserve = (headerEl.getBoundingClientRect().bottom + 10) * dpr
+  bottomReserve = (window.innerHeight - toolbarEl.getBoundingClientRect().top + 10) * dpr
+  if (fitted) fit()
+  else clampView()
+}
+const ro = new ResizeObserver(resize)
+ro.observe(canvas)
+ro.observe(headerEl)
+ro.observe(toolbarEl)
 resize()
 
-function roundRect(x: number, y: number, s: number, r: number) {
-  ctx.beginPath()
-  ctx.roundRect(x, y, s, s, r)
-}
+const centerX = () => canvas.width / 2
+const centerY = () => topReserve + (canvas.height - topReserve - bottomReserve) / 2
+zoomInBtn.onclick = () => zoomAt(centerX(), centerY(), 1.6)
+zoomOutBtn.onclick = () => zoomAt(centerX(), centerY(), 1 / 1.6)
+zoomFitBtn.onclick = () => fit()
 
-let gridCache: HTMLCanvasElement | null = null
-function gridLayer(w: number) {
-  if (gridCache && gridCache.width === w) return gridCache
-  gridCache = document.createElement('canvas')
-  gridCache.width = w
-  gridCache.height = w
-  const g = gridCache.getContext('2d')!
-  const cell = w / SIZE
-  const dot = Math.max(1, cell * 0.12)
-  g.fillStyle = 'rgba(255,255,255,0.06)'
-  for (let y = 0; y < SIZE; y++) {
-    for (let x = 0; x < SIZE; x++) {
-      g.fillRect(x * cell + cell / 2 - dot / 2, y * cell + cell / 2 - dot / 2, dot, dot)
-    }
-  }
-  return gridCache
-}
-
+// ---------- drawing ----------
 let lastAlive = -1
 function draw() {
-  const w = canvas.width
-  const cell = w / SIZE
+  const W = canvas.width
+  const H = canvas.height
+  const cell = view.s
+  const { ox, oy } = view
+  const board = SIZE * cell
   const now = serverNow()
-  ctx.clearRect(0, 0, w, w)
+  ctx.clearRect(0, 0, W, H)
 
-  // faint dot grid so the empty canvas still reads as a grid (drawn once, reused)
-  ctx.drawImage(gridLayer(w), 0, 0)
+  // the board itself
+  ctx.fillStyle = '#13131b'
+  ctx.strokeStyle = '#2a2a37'
+  ctx.lineWidth = dpr
+  ctx.beginPath()
+  ctx.roundRect(ox, oy, board, board, Math.min(10 * dpr, cell * 2))
+  ctx.fill()
+  ctx.stroke()
+
+  // cells currently on screen
+  const x0 = Math.max(0, Math.floor(-ox / cell))
+  const x1 = Math.min(SIZE - 1, Math.floor((W - ox) / cell))
+  const y0 = Math.max(0, Math.floor(-oy / cell))
+  const y1 = Math.min(SIZE - 1, Math.floor((H - oy) / cell))
+
+  // grid lines appear once you are zoomed in far enough to use them
+  if (cell >= 7 * dpr) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.055)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    for (let x = x0; x <= x1 + 1; x++) {
+      const px = Math.round(ox + x * cell) + 0.5
+      ctx.moveTo(px, Math.max(oy, 0))
+      ctx.lineTo(px, Math.min(oy + board, H))
+    }
+    for (let y = y0; y <= y1 + 1; y++) {
+      const py = Math.round(oy + y * cell) + 0.5
+      ctx.moveTo(Math.max(ox, 0), py)
+      ctx.lineTo(Math.min(ox + board, W), py)
+    }
+    ctx.stroke()
+  }
 
   let alive = 0
   let glowBudget = 250
@@ -138,6 +224,7 @@ function draw() {
     alive++
     const x = i % SIZE
     const y = (i - x) / SIZE
+    if (x < x0 || x > x1 || y < y0 || y > y1) continue
     // pixels dim and shrink as they are forgotten
     const scale = 0.5 + 0.5 * Math.min(1, life * 1.4)
     const s = cell * scale
@@ -151,7 +238,7 @@ function draw() {
       ctx.shadowColor = c
       ctx.shadowBlur = Math.max(4, cell * 1.6) * ((life - 0.97) / 0.03)
     }
-    ctx.fillRect(x * cell + o, y * cell + o, s, s)
+    ctx.fillRect(ox + x * cell + o, oy + y * cell + o, s, s)
     if (glow) ctx.shadowBlur = 0
   }
   ctx.globalAlpha = 1
@@ -166,7 +253,7 @@ function draw() {
     })
     .sort((a, b) => b[1].seen - a[1].seen)
     .slice(0, MAX_CURSORS)
-  const fontPx = Math.max(10, Math.round(w / 52))
+  const fontPx = Math.round(12 * dpr)
   ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, sans-serif`
   ctx.textBaseline = 'middle'
   for (const [, cur] of active) {
@@ -175,14 +262,14 @@ function draw() {
     cur.dy += (cur.y - cur.dy) * ease
     const age = t - cur.seen
     const fade = Math.min(1, (CURSOR_TTL_MS - age) / 1500)
-    const ring = Math.max(cell, w / 70)
-    const cx = cur.dx * cell + cell / 2 - ring / 2
-    const cy = cur.dy * cell + cell / 2 - ring / 2
+    const ring = Math.max(cell, 9 * dpr)
+    const cx = ox + cur.dx * cell + cell / 2 - ring / 2
+    const cy = oy + cur.dy * cell + cell / 2 - ring / 2
     ctx.globalAlpha = fade
 
     // ring around the cell; it pulses while they are painting
     const grow = cur.painting ? ring * (reduceMotion ? 0.35 : 0.35 + 0.25 * Math.sin(t / 110)) : 0
-    ctx.lineWidth = Math.max(1.5, ring * 0.16)
+    ctx.lineWidth = Math.max(1.5 * dpr, ring * 0.12)
     ctx.strokeStyle = cur.color
     if (cur.painting) {
       ctx.shadowColor = cur.color
@@ -193,15 +280,15 @@ function draw() {
     ctx.stroke()
     ctx.shadowBlur = 0
 
-    // name tag, flipped to stay inside the canvas
+    // name tag, flipped to stay on screen
     const label = cur.painting ? `${cur.name} is painting` : cur.name
     const padX = fontPx * 0.5
     const tw = ctx.measureText(label).width + padX * 2
     const th = fontPx * 1.6
-    let lx = cx + ring * 1.4
-    let ly = cy + ring * 1.4
-    if (lx + tw > w) lx = cx - ring * 0.4 - tw
-    if (ly + th > w) ly = cy - ring * 0.4 - th
+    let lx = cx + ring + 4 * dpr
+    let ly = cy + ring + 4 * dpr
+    if (lx + tw > W) lx = cx - 4 * dpr - tw
+    if (ly + th > H) ly = cy - 4 * dpr - th
     ctx.fillStyle = cur.color
     ctx.beginPath()
     ctx.roundRect(lx, ly, tw, th, th / 2)
@@ -210,30 +297,36 @@ function draw() {
     ctx.fillText(label, lx + padX, ly + th / 2 + 0.5)
   }
   ctx.globalAlpha = 1
-  ctx.lineWidth = Math.max(1.5, cell * 0.14)
 
   // ghost preview of a picture stamp under the mouse
   if (armed && hover) {
-    const ox = hover.x - Math.floor(armed.w / 2)
-    const oy = hover.y - Math.floor(armed.h / 2)
+    const sx = hover.x - Math.floor(armed.w / 2)
+    const sy = hover.y - Math.floor(armed.h / 2)
     ctx.globalAlpha = 0.65
     for (let j = 0; j < armed.cells.length; j++) {
       const c = armed.cells[j]
       if (!c) continue
-      const gx = ox + (j % armed.w)
-      const gy = oy + Math.floor(j / armed.w)
+      const gx = sx + (j % armed.w)
+      const gy = sy + Math.floor(j / armed.w)
       if (gx < 0 || gy < 0 || gx >= SIZE || gy >= SIZE) continue
       ctx.fillStyle = c
-      ctx.fillRect(gx * cell, gy * cell, cell, cell)
+      ctx.fillRect(ox + gx * cell, oy + gy * cell, cell + 0.5, cell + 0.5)
     }
     ctx.globalAlpha = 1
   }
 
-  if (hover && !armed) {
-    const box = Math.max(cell, w / 90)
-    ctx.lineWidth = Math.max(1.5, box * 0.16)
+  if (hover && !armed && !panMode) {
+    const box = Math.max(cell, 8 * dpr)
+    ctx.lineWidth = Math.max(1.5 * dpr, box * 0.1)
     ctx.strokeStyle = myColor
-    roundRect(hover.x * cell + cell / 2 - box / 2, hover.y * cell + cell / 2 - box / 2, box, box * 0.2)
+    ctx.beginPath()
+    ctx.roundRect(
+      ox + hover.x * cell + cell / 2 - box / 2,
+      oy + hover.y * cell + cell / 2 - box / 2,
+      box,
+      box,
+      box * 0.2,
+    )
     ctx.stroke()
   }
 
@@ -549,18 +642,58 @@ async function placeStamp(cx: number, cy: number) {
   refreshStampUi()
 }
 
-function cellAt(e: PointerEvent) {
+function cellAt(e: { clientX: number; clientY: number }) {
   const rect = canvas.getBoundingClientRect()
-  const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE)
-  const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE)
+  const x = Math.floor(((e.clientX - rect.left) * dpr - view.ox) / view.s)
+  const y = Math.floor(((e.clientY - rect.top) * dpr - view.oy) / view.s)
   if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return null
   return { x, y }
 }
 
+// One finger or the left mouse button paints. Two fingers pinch and pan.
+// The Move button, or the right/middle mouse button, drags the view.
 let painting = false
 let last: { x: number; y: number } | null = null
+let panMode = false
+let panning: { x: number; y: number } | null = null
+let pinch: { d: number; mx: number; my: number } | null = null
+const pointers = new Map<number, { x: number; y: number }>()
+
+function setPanMode(on: boolean) {
+  panMode = on
+  moveBtn.setAttribute('aria-pressed', String(on))
+  canvas.style.cursor = on ? 'grab' : 'crosshair'
+}
+moveBtn.onclick = () => setPanMode(!panMode)
+
+function pinchState() {
+  const [a, b] = [...pointers.values()]
+  return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }
+}
+
+const stop = () => {
+  if (painting && last) sendCursor(last.x, last.y, false, true)
+  painting = false
+  last = null
+}
 
 canvas.addEventListener('pointerdown', (e) => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  canvas.setPointerCapture(e.pointerId)
+  if (pointers.size === 2) {
+    stop()
+    panning = null
+    pinch = pinchState()
+    return
+  }
+  if (pointers.size > 2) return
+
+  if (panMode || e.button === 1 || e.button === 2) {
+    panning = { x: e.clientX, y: e.clientY }
+    canvas.style.cursor = 'grabbing'
+    return
+  }
+
   const c = cellAt(e)
   if (!c) return
   if (armed) {
@@ -569,13 +702,29 @@ canvas.addEventListener('pointerdown', (e) => {
     return
   }
   painting = true
-  canvas.setPointerCapture(e.pointerId)
   last = c
   requestPaint(c.x, c.y)
   sendCursor(c.x, c.y, true, true)
 })
 
 canvas.addEventListener('pointermove', (e) => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+  if (pinch && pointers.size === 2) {
+    const next = pinchState()
+    const rect = canvas.getBoundingClientRect()
+    zoomAt((next.mx - rect.left) * dpr, (next.my - rect.top) * dpr, next.d / pinch.d)
+    panBy((next.mx - pinch.mx) * dpr, (next.my - pinch.my) * dpr)
+    pinch = next
+    return
+  }
+
+  if (panning) {
+    panBy((e.clientX - panning.x) * dpr, (e.clientY - panning.y) * dpr)
+    panning = { x: e.clientX, y: e.clientY }
+    return
+  }
+
   const c = cellAt(e)
   hover = e.pointerType === 'mouse' ? c : null
   if (!c) return
@@ -586,16 +735,34 @@ canvas.addEventListener('pointermove', (e) => {
   }
 })
 
-const stop = () => {
-  if (painting && last) sendCursor(last.x, last.y, false, true)
-  painting = false
-  last = null
+const release = (e: PointerEvent) => {
+  pointers.delete(e.pointerId)
+  if (pointers.size < 2) pinch = null
+  if (panning) {
+    panning = null
+    canvas.style.cursor = panMode ? 'grab' : 'crosshair'
+  }
+  stop()
 }
-canvas.addEventListener('pointerup', stop)
-canvas.addEventListener('pointercancel', stop)
+canvas.addEventListener('pointerup', release)
+canvas.addEventListener('pointercancel', release)
 canvas.addEventListener('pointerleave', () => {
   hover = null
 })
+canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+
+// Scroll wheel or trackpad pinch zooms toward the pointer.
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault()
+    const rect = canvas.getBoundingClientRect()
+    const speed = e.ctrlKey ? 0.012 : 0.0018
+    const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY
+    zoomAt((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr, Math.exp(-delta * speed))
+  },
+  { passive: false },
+)
 
 // ---------- keyboard painting ----------
 // Arrow keys move a cell cursor (Shift moves 5), Space or Enter paints or stamps.
@@ -608,11 +775,25 @@ canvas.addEventListener('keydown', (e) => {
     ArrowUp: [0, -step],
     ArrowDown: [0, step],
   }
+  if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0') {
+    const cx = view.ox + (kb.x + 0.5) * view.s
+    const cy = view.oy + (kb.y + 0.5) * view.s
+    if (e.key === '0') fit()
+    else zoomAt(cx, cy, e.key === '-' ? 1 / 1.6 : 1.6)
+    e.preventDefault()
+    return
+  }
   const move = moves[e.key]
   if (move) {
     kb = {
       x: Math.min(SIZE - 1, Math.max(0, kb.x + move[0])),
       y: Math.min(SIZE - 1, Math.max(0, kb.y + move[1])),
+    }
+    // keep the keyboard cursor in view when zoomed in
+    const sx = view.ox + (kb.x + 0.5) * view.s
+    const sy = view.oy + (kb.y + 0.5) * view.s
+    if (sx < 0 || sx > canvas.width || sy < topReserve || sy > canvas.height - bottomReserve) {
+      panBy(centerX() - sx, centerY() - sy)
     }
     hover = kb
     sendCursor(kb.x, kb.y, false)

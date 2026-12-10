@@ -18,37 +18,39 @@
   </head>
   <body>
     <main>
-      <header>
+      <canvas
+        id="canvas"
+        tabindex="0"
+        role="application"
+        aria-label="Shared 160 by 160 pixel canvas. Arrow keys move, Space paints, plus and minus zoom."
+      ></canvas>
+
+      <header class="top">
         <h1 translate="no">Afterglow</h1>
         <p class="tagline">Every pixel fades in 5 minutes unless someone repaints it.</p>
+        <div class="stats">
+          <span><b id="online">1</b> painting now</span>
+          <span><b id="alive">0</b> pixels alive</span>
+          <span id="status" class="status" role="status">Connecting…</span>
+        </div>
       </header>
 
-      <div class="stats">
-        <span><b id="online">1</b> painting now</span>
-        <span><b id="alive">0</b> pixels alive</span>
-        <span id="status" class="status" role="status">Connecting…</span>
-      </div>
-
-      <div class="board">
-        <canvas
-          id="canvas"
-          tabindex="0"
-          role="application"
-          aria-label="Shared 160 by 160 pixel canvas. Arrow keys move, Space paints."
-        ></canvas>
-        <div id="hint" class="hint">Tap or drag to paint</div>
-      </div>
+      <div id="hint" class="hint">Drag to paint. Scroll or pinch to zoom in.</div>
 
       <div class="toolbar">
         <div id="palette" class="palette" role="group" aria-label="Colour"></div>
-        <div class="stamp">
-          <button id="stampBtn" class="stamp-btn" type="button">Stamp a Picture</button>
+        <div class="tools">
+          <button id="stampBtn" class="btn" type="button">Stamp a Picture</button>
           <input id="file" type="file" accept="image/*" hidden aria-label="Picture to stamp" />
-          <span id="stampMsg" class="stamp-msg" aria-live="polite"></span>
+          <button id="moveBtn" class="btn" type="button" aria-pressed="false" title="Drag to move around when zoomed in">Move</button>
+          <div class="zoom" role="group" aria-label="Zoom">
+            <button id="zoomOut" class="btn icon" type="button" aria-label="Zoom out">−</button>
+            <button id="zoomIn" class="btn icon" type="button" aria-label="Zoom in">+</button>
+            <button id="zoomFit" class="btn" type="button">Fit</button>
+          </div>
         </div>
+        <span id="stampMsg" class="stamp-msg" aria-live="polite"></span>
       </div>
-
-      <footer>Built on <span translate="no">Supabase</span> Auth, Postgres &amp; Realtime</footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
