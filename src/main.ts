@@ -200,7 +200,24 @@ function draw() {
   ctx.globalAlpha = 1
   ctx.lineWidth = Math.max(1.5, cell * 0.14)
 
-  if (hover) {
+  // ghost preview of a picture stamp under the mouse
+  if (armed && hover) {
+    const ox = hover.x - Math.floor(armed.w / 2)
+    const oy = hover.y - Math.floor(armed.h / 2)
+    ctx.globalAlpha = 0.65
+    for (let j = 0; j < armed.cells.length; j++) {
+      const c = armed.cells[j]
+      if (!c) continue
+      const gx = ox + (j % armed.w)
+      const gy = oy + Math.floor(j / armed.w)
+      if (gx < 0 || gy < 0 || gx >= SIZE || gy >= SIZE) continue
+      ctx.fillStyle = c
+      ctx.fillRect(gx * cell, gy * cell, cell, cell)
+    }
+    ctx.globalAlpha = 1
+  }
+
+  if (hover && !armed) {
     ctx.strokeStyle = myColor
     roundRect(hover.x * cell, hover.y * cell, cell, cell * 0.2)
     ctx.stroke()
@@ -375,6 +392,128 @@ function paintLine(x0: number, y0: number, x1: number, y1: number) {
   }
 }
 
+// ---------- picture stamps ----------
+// The picture is shrunk in the browser and never uploaded; only the
+// resulting grid of colours is sent, in a single stamp() call.
+const STAMP_MAX = 24
+const STAMP_COOLDOWN_MS = 20_000
+type Stamp = { w: number; h: number; cells: (string | null)[] }
+let armed: Stamp | null = null
+let stampReadyAt = 0
+
+const stampBtn = document.querySelector<HTMLButtonElement>('#stampBtn')!
+const fileInput = document.querySelector<HTMLInputElement>('#file')!
+const stampMsg = document.querySelector<HTMLElement>('#stampMsg')!
+const hex2 = (n: number) => n.toString(16).padStart(2, '0')
+
+async function pixelate(file: File): Promise<Stamp> {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' })
+  const k = Math.min(1, STAMP_MAX / Math.max(bmp.width, bmp.height))
+  const w = Math.max(1, Math.round(bmp.width * k))
+  const h = Math.max(1, Math.round(bmp.height * k))
+  const off = document.createElement('canvas')
+  off.width = w
+  off.height = h
+  const c = off.getContext('2d', { willReadFrequently: true })!
+  c.imageSmoothingEnabled = true
+  c.imageSmoothingQuality = 'high'
+  c.drawImage(bmp, 0, 0, w, h)
+  bmp.close()
+  const d = c.getImageData(0, 0, w, h).data
+  const cells: (string | null)[] = []
+  for (let i = 0; i < w * h; i++) {
+    cells.push(d[i * 4 + 3] < 128 ? null : `#${hex2(d[i * 4])}${hex2(d[i * 4 + 1])}${hex2(d[i * 4 + 2])}`)
+  }
+  return { w, h, cells }
+}
+
+function refreshStampUi() {
+  const left = Math.ceil((stampReadyAt - Date.now()) / 1000)
+  stampBtn.classList.toggle('armed', armed !== null)
+  if (armed) {
+    stampBtn.disabled = false
+    stampBtn.textContent = 'Cancel stamp'
+  } else if (left > 0) {
+    stampBtn.disabled = true
+    stampBtn.textContent = `Stamp again in ${left}s`
+  } else {
+    stampBtn.disabled = false
+    stampBtn.textContent = 'Stamp a picture'
+  }
+}
+setInterval(refreshStampUi, 500)
+
+function disarm(message = '') {
+  armed = null
+  stampMsg.textContent = message
+  refreshStampUi()
+}
+
+stampBtn.onclick = () => {
+  if (armed) return disarm()
+  if (!signedIn) {
+    stampMsg.textContent = 'Sign-in failed, so this page is view only.'
+    return
+  }
+  fileInput.click()
+}
+
+fileInput.onchange = async () => {
+  const file = fileInput.files?.[0]
+  fileInput.value = ''
+  if (!file) return
+  try {
+    armed = await pixelate(file)
+    if (!armed.cells.some((c) => c)) return disarm('That picture is fully transparent.')
+    stampMsg.textContent = `${armed.w}×${armed.h} stamp ready. Tap the canvas to place it.`
+  } catch {
+    disarm('Could not read that picture.')
+  }
+  refreshStampUi()
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && armed) disarm()
+})
+
+async function placeStamp(cx: number, cy: number) {
+  const st = armed
+  if (!st) return
+  const ox = cx - Math.floor(st.w / 2)
+  const oy = cy - Math.floor(st.h / 2)
+  disarm('Stamping…')
+
+  // show it immediately, remembering what was underneath
+  const stamp = serverNow()
+  const undo: { i: number; color: string | null; stamp: number }[] = []
+  st.cells.forEach((c, j) => {
+    const x = ox + (j % st.w)
+    const y = oy + Math.floor(j / st.w)
+    if (!c || x < 0 || y < 0 || x >= SIZE || y >= SIZE) return
+    const i = idx(x, y)
+    undo.push({ i, color: colors[i], stamp: stamps[i] })
+    colors[i] = c
+    stamps[i] = stamp
+  })
+
+  const { error } = await supabase.rpc('stamp', { px: ox, py: oy, w: st.w, cells: st.cells })
+  if (error) {
+    for (const u of undo) {
+      if (stamps[u.i] === stamp) {
+        colors[u.i] = u.color
+        stamps[u.i] = u.stamp
+      }
+    }
+    const cooling = /cooldown/.test(error.message)
+    if (cooling) stampReadyAt = Date.now() + STAMP_COOLDOWN_MS
+    stampMsg.textContent = cooling ? 'One stamp every 20 seconds.' : 'That stamp was refused.'
+  } else {
+    stampReadyAt = Date.now() + STAMP_COOLDOWN_MS
+    stampMsg.textContent = ''
+  }
+  refreshStampUi()
+}
+
 function cellAt(e: PointerEvent) {
   const rect = canvas.getBoundingClientRect()
   const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE)
@@ -389,6 +528,11 @@ let last: { x: number; y: number } | null = null
 canvas.addEventListener('pointerdown', (e) => {
   const c = cellAt(e)
   if (!c) return
+  if (armed) {
+    placeStamp(c.x, c.y)
+    sendCursor(c.x, c.y, true, true)
+    return
+  }
   painting = true
   canvas.setPointerCapture(e.pointerId)
   last = c

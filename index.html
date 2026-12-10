@@ -36,6 +36,12 @@
 
       <div id="palette" class="palette" role="radiogroup" aria-label="Colour"></div>
 
+      <div class="stamp">
+        <button id="stampBtn" class="stamp-btn" type="button">Stamp a picture</button>
+        <input id="file" type="file" accept="image/*" hidden />
+        <span id="stampMsg" class="stamp-msg" aria-live="polite"></span>
+      </div>
+
       <footer>Built on Supabase Auth, Postgres and Realtime</footer>
     </main>
     <script type="module" src="/src/main.ts"></script>

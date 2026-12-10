@@ -89,7 +89,7 @@ h1 {
 
 .board {
   position: relative;
-  width: min(100%, calc(100dvh - 250px));
+  width: min(100%, calc(100dvh - 300px));
   min-width: 260px;
   aspect-ratio: 1;
   border: 1px solid var(--line);
@@ -148,6 +148,46 @@ canvas {
 .swatch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.stamp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  min-height: 36px;
+}
+
+.stamp-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.stamp-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.stamp-btn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.stamp-btn.armed {
+  border-color: var(--accent);
+  box-shadow: 0 0 12px rgba(62, 207, 142, 0.35);
+}
+
+.stamp-msg {
+  color: var(--muted);
+  font-size: 13px;
 }
 
 footer {
