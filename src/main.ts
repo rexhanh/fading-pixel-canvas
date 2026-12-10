@@ -1,60 +1,351 @@
 import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import { createClient } from '@supabase/supabase-js'
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+// Publishable values: safe to ship in the browser. All writes are guarded
+// by RLS and the paint() database function.
+const SUPABASE_URL = 'https://vfmhowqwfiazftqhxayg.supabase.co'
+const SUPABASE_KEY = 'sb_publishable_zF24RH7LPMmyPLbLkohwOA_RFHu1VdI'
 
-<div class="ticks"></div>
+const SIZE = 64
+const DECAY_MS = 5 * 60 * 1000
+const PAINT_INTERVAL_MS = 120
+const CURSOR_INTERVAL_MS = 90
+const CURSOR_TTL_MS = 4000
+const PALETTE = [
+  '#3ecf8e',
+  '#7aa2ff',
+  '#f0616d',
+  '#f5a623',
+  '#f7e463',
+  '#c77dff',
+  '#ff8fc7',
+  '#ffffff',
+]
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY)
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+// ---------- state ----------
+const colors: (string | null)[] = new Array(SIZE * SIZE).fill(null)
+const stamps = new Float64Array(SIZE * SIZE) // server-clock ms of last paint
+let clockOffset = 0 // local clock minus server clock, estimated from live events
+let offsetKnown = false
+let myColor = PALETTE[Math.floor(Math.random() * PALETTE.length)]
+let signedIn = false
+const myId = crypto.randomUUID()
+const cursors = new Map<string, { x: number; y: number; color: string; seen: number }>()
+let hover: { x: number; y: number } | null = null
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+const serverNow = () => Date.now() - clockOffset
+const idx = (x: number, y: number) => y * SIZE + x
+
+// ---------- dom ----------
+const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!
+const ctx = canvas.getContext('2d')!
+const onlineEl = document.querySelector<HTMLElement>('#online')!
+const aliveEl = document.querySelector<HTMLElement>('#alive')!
+const statusEl = document.querySelector<HTMLElement>('#status')!
+const hintEl = document.querySelector<HTMLElement>('#hint')!
+const paletteEl = document.querySelector<HTMLElement>('#palette')!
+
+function setStatus(text: string, kind: '' | 'live' | 'error' = '') {
+  statusEl.textContent = text
+  statusEl.className = `status ${kind}`.trim()
+}
+
+function renderPalette() {
+  paletteEl.replaceChildren(
+    ...PALETTE.map((c) => {
+      const b = document.createElement('button')
+      b.className = 'swatch'
+      b.style.background = c
+      b.setAttribute('role', 'radio')
+      b.setAttribute('aria-label', c)
+      b.setAttribute('aria-checked', String(c === myColor))
+      b.onclick = () => {
+        myColor = c
+        renderPalette()
+      }
+      return b
+    }),
+  )
+}
+renderPalette()
+
+// ---------- drawing ----------
+function resize() {
+  const rect = canvas.getBoundingClientRect()
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const px = Math.max(1, Math.round(rect.width * dpr))
+  if (canvas.width !== px) {
+    canvas.width = px
+    canvas.height = px
+  }
+}
+new ResizeObserver(resize).observe(canvas)
+resize()
+
+function roundRect(x: number, y: number, s: number, r: number) {
+  ctx.beginPath()
+  ctx.roundRect(x, y, s, s, r)
+}
+
+let lastAlive = -1
+function draw() {
+  const w = canvas.width
+  const cell = w / SIZE
+  const now = serverNow()
+  ctx.clearRect(0, 0, w, w)
+
+  // faint dot grid so the empty canvas still reads as a grid
+  ctx.fillStyle = 'rgba(255,255,255,0.05)'
+  const dot = Math.max(1, cell * 0.08)
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      ctx.fillRect(x * cell + cell / 2 - dot / 2, y * cell + cell / 2 - dot / 2, dot, dot)
+    }
+  }
+
+  let alive = 0
+  for (let i = 0; i < colors.length; i++) {
+    const c = colors[i]
+    if (!c) continue
+    const life = 1 - (now - stamps[i]) / DECAY_MS
+    if (life <= 0) {
+      colors[i] = null
+      continue
+    }
+    alive++
+    const x = i % SIZE
+    const y = (i - x) / SIZE
+    // pixels dim and shrink as they are forgotten
+    const scale = 0.45 + 0.55 * Math.min(1, life * 1.4)
+    const s = cell * scale
+    const o = (cell - s) / 2
+    ctx.globalAlpha = Math.min(1, 0.12 + life)
+    ctx.fillStyle = c
+    if (life > 0.85) {
+      ctx.shadowColor = c
+      ctx.shadowBlur = cell * 1.2 * ((life - 0.85) / 0.15)
+    }
+    roundRect(x * cell + o, y * cell + o, s, cell * 0.18)
+    ctx.fill()
+    ctx.shadowBlur = 0
+  }
+  ctx.globalAlpha = 1
+
+  // other painters' cursors
+  const t = Date.now()
+  ctx.lineWidth = Math.max(1.5, cell * 0.14)
+  for (const [id, cur] of cursors) {
+    const age = t - cur.seen
+    if (age > CURSOR_TTL_MS) {
+      cursors.delete(id)
+      continue
+    }
+    ctx.globalAlpha = 1 - age / CURSOR_TTL_MS
+    ctx.strokeStyle = cur.color
+    roundRect(cur.x * cell - 1, cur.y * cell - 1, cell + 2, cell * 0.25)
+    ctx.stroke()
+  }
+  ctx.globalAlpha = 1
+
+  if (hover) {
+    ctx.strokeStyle = myColor
+    roundRect(hover.x * cell, hover.y * cell, cell, cell * 0.2)
+    ctx.stroke()
+  }
+
+  if (alive !== lastAlive) {
+    lastAlive = alive
+    aliveEl.textContent = String(alive)
+    hintEl.classList.toggle('hidden', alive > 0)
+  }
+  requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+
+// ---------- data ----------
+function applyPixel(x: number, y: number, color: string, updatedAt: string) {
+  const ts = Date.parse(updatedAt)
+  const i = idx(x, y)
+  if (ts < stamps[i]) return // ignore anything older than what we already show
+  colors[i] = color
+  stamps[i] = ts
+}
+
+async function loadPixels() {
+  const since = new Date(Date.now() - DECAY_MS - 60_000).toISOString()
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('pixels')
+      .select('x,y,color,updated_at')
+      .gt('updated_at', since)
+      .order('y')
+      .order('x')
+      .range(from, from + 999)
+    if (error) throw error
+    for (const p of data) applyPixel(p.x, p.y, p.color, p.updated_at)
+    if (data.length < 1000) break
+  }
+}
+
+function subscribePixels() {
+  supabase
+    .channel('pixels-db')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'pixels' }, (payload) => {
+      const p = payload.new as { x: number; y: number; color: string; updated_at: string }
+      if (!p || p.x === undefined) return
+      // Live events arrive right after commit, so the smallest gap we ever see
+      // between our clock and the row's timestamp is our clock offset.
+      const gap = Date.now() - Date.parse(p.updated_at)
+      if (!offsetKnown || gap < clockOffset) {
+        clockOffset = gap
+        offsetKnown = true
+      }
+      applyPixel(p.x, p.y, p.color, p.updated_at)
+    })
+    .subscribe((state) => {
+      if (state === 'SUBSCRIBED') {
+        setStatus(signedIn ? 'live' : 'live (view only)', 'live')
+        // catch anything painted between first load and subscription
+        loadPixels().catch(() => {})
+      } else if (state === 'CHANNEL_ERROR' || state === 'TIMED_OUT') {
+        setStatus('reconnecting…')
+      }
+    })
+}
+
+// ---------- presence and cursors ----------
+const room = supabase.channel('room', { config: { presence: { key: myId } } })
+
+function subscribeRoom() {
+  room
+    .on('presence', { event: 'sync' }, () => {
+      onlineEl.textContent = String(Math.max(1, Object.keys(room.presenceState()).length))
+    })
+    .on('broadcast', { event: 'cursor' }, ({ payload }) => {
+      const { id, x, y, color } = payload as { id: string; x: number; y: number; color: string }
+      if (id === myId) return
+      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= SIZE || y >= SIZE) return
+      if (!/^#[0-9a-f]{6}$/i.test(color)) return
+      cursors.set(id, { x, y, color, seen: Date.now() })
+    })
+    .subscribe((state) => {
+      if (state === 'SUBSCRIBED') room.track({ at: Date.now() })
+    })
+}
+
+let lastCursorSent = 0
+function sendCursor(x: number, y: number) {
+  const t = Date.now()
+  if (t - lastCursorSent < CURSOR_INTERVAL_MS) return
+  lastCursorSent = t
+  room.send({ type: 'broadcast', event: 'cursor', payload: { id: myId, x, y, color: myColor } })
+}
+
+// ---------- painting ----------
+let lastPaint = 0
+let queued: { x: number; y: number } | null = null
+let timer: number | undefined
+
+async function paint(x: number, y: number) {
+  const i = idx(x, y)
+  const prev = { color: colors[i], stamp: stamps[i] }
+  const color = myColor
+  const optimistic = serverNow()
+  colors[i] = color
+  stamps[i] = optimistic
+
+  const { error } = await supabase.rpc('paint', { px: x, py: y, pcolor: color })
+  if (error && stamps[i] === optimistic) {
+    // rejected (cooldown or signed out): put back what was there
+    colors[i] = prev.color
+    stamps[i] = prev.stamp
+  }
+}
+
+function requestPaint(x: number, y: number) {
+  if (!signedIn) return
+  const wait = PAINT_INTERVAL_MS - (Date.now() - lastPaint)
+  if (wait <= 0) {
+    lastPaint = Date.now()
+    paint(x, y)
+    return
+  }
+  queued = { x, y }
+  if (timer === undefined) {
+    timer = window.setTimeout(() => {
+      timer = undefined
+      if (queued) {
+        const q = queued
+        queued = null
+        requestPaint(q.x, q.y)
+      }
+    }, wait)
+  }
+}
+
+function cellAt(e: PointerEvent) {
+  const rect = canvas.getBoundingClientRect()
+  const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE)
+  const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE)
+  if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return null
+  return { x, y }
+}
+
+let painting = false
+let lastCell = -1
+
+canvas.addEventListener('pointerdown', (e) => {
+  const c = cellAt(e)
+  if (!c) return
+  painting = true
+  canvas.setPointerCapture(e.pointerId)
+  lastCell = idx(c.x, c.y)
+  requestPaint(c.x, c.y)
+  sendCursor(c.x, c.y)
+})
+
+canvas.addEventListener('pointermove', (e) => {
+  const c = cellAt(e)
+  hover = e.pointerType === 'mouse' ? c : null
+  if (!c) return
+  sendCursor(c.x, c.y)
+  if (painting && idx(c.x, c.y) !== lastCell) {
+    lastCell = idx(c.x, c.y)
+    requestPaint(c.x, c.y)
+  }
+})
+
+const stop = () => {
+  painting = false
+  lastCell = -1
+}
+canvas.addEventListener('pointerup', stop)
+canvas.addEventListener('pointercancel', stop)
+canvas.addEventListener('pointerleave', () => {
+  hover = null
+})
+
+// ---------- boot ----------
+async function boot() {
+  const { data } = await supabase.auth.getSession()
+  if (data.session) {
+    signedIn = true
+  } else {
+    const { error } = await supabase.auth.signInAnonymously()
+    signedIn = !error
+    if (error) console.warn('Anonymous sign-in failed:', error.message)
+  }
+
+  try {
+    await loadPixels()
+  } catch (err) {
+    console.error(err)
+    setStatus('could not load the canvas', 'error')
+  }
+
+  subscribePixels()
+  subscribeRoom()
+}
+boot()
